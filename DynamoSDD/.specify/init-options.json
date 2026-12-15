@@ -1,0 +1,9 @@
+{
+  "ai": "none",
+  "allow_symlinks": false,
+  "feature_numbering": "sequential",
+  "here": false,
+  "integration": "none",
+  "script": "ps",
+  "speckit_version": "1.5.1"
+}
