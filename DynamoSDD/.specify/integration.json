@@ -2,14 +2,14 @@
   "version": "1.5.1",
   "integration_state_schema": 1,
   "installed_integrations": [
-    "none"
+    "agy"
   ],
   "integration_settings": {
-    "none": {
+    "agy": {
       "script": "ps",
-      "invoke_separator": "."
+      "invoke_separator": "-"
     }
   },
-  "integration": "none",
-  "default_integration": "none"
+  "integration": "agy",
+  "default_integration": "agy"
 }
