@@ -1,0 +1,69 @@
+name: dynamo-sdd
+services:
+  n1:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    image: dynamo-sdd:local
+    command: ["--config", "/app/config/n1.json"]
+    ports: ["8081:8081", "9461:9461"]
+    volumes: ["n1-data:/app/data"]
+    restart: unless-stopped
+  n2:
+    image: dynamo-sdd:local
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    command: ["--config", "/app/config/n2.json"]
+    ports: ["8082:8082", "9462:9462"]
+    volumes: ["n2-data:/app/data"]
+    restart: unless-stopped
+  n3:
+    image: dynamo-sdd:local
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    command: ["--config", "/app/config/n3.json"]
+    ports: ["8083:8083", "9463:9463"]
+    volumes: ["n3-data:/app/data"]
+    restart: unless-stopped
+  n4:
+    image: dynamo-sdd:local
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    command: ["--config", "/app/config/n4.json"]
+    ports: ["8084:8084", "9464:9464"]
+    volumes: ["n4-data:/app/data"]
+    restart: unless-stopped
+  prometheus:
+    image: prom/prometheus:v3.5.0
+    command: ["--config.file=/etc/prometheus/prometheus.yml", "--storage.tsdb.path=/prometheus"]
+    ports: ["9090:9090"]
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./rules.yml:/etc/prometheus/rules.yml:ro
+      - prometheus-data:/prometheus
+    depends_on: [n1, n2, n3, n4]
+    restart: unless-stopped
+  grafana:
+    image: grafana/grafana:12.0.2
+    ports: ["3000:3000"]
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_DASHBOARDS_MIN_REFRESH_INTERVAL: 1s
+      GF_USERS_ALLOW_SIGN_UP: "false"
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana-data:/var/lib/grafana
+    depends_on: [prometheus]
+    restart: unless-stopped
+volumes:
+  n1-data:
+  n2-data:
+  n3-data:
+  n4-data:
+  prometheus-data:
+  grafana-data:

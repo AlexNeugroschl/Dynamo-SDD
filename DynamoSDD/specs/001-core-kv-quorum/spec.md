@@ -26,7 +26,7 @@ A client application stores and retrieves opaque data objects under 1 MB by stri
 
 **Why this priority**: Storing and retrieving single-key objects with causal context is the foundational capability of the key-value store; without it, no replication, reconciliation, or durability behaviors have value.
 
-**Independent Test**: Can be fully tested against a single-node or 3-node cluster with `(N=3, R=2, W=2)` by issuing `put` and `get` requests for keys under 1 MB and verifying stored bytes, context round-tripping, and zero-hop forwarding when hitting a non-replica node.
+**Independent Test**: Use a single-node cluster with `(N=1,R=1,W=1)` or three nodes with `(N=3,R=2,W=2)`; verify bytes, context round-trip and forwarding from a non-replica in a larger cluster.
 
 **Acceptance Scenarios**:
 
@@ -76,7 +76,7 @@ Each node persists primary objects in partition-isolated local storage units, ab
 
 **Why this priority**: Partition isolation enables fast bulk transfer in later lifecycle features, while write buffering paired with 1-of-`N` synchronous durability is essential to keep `p99.9` write latency low without silent total-loss risk.
 
-**Independent Test**: Can be tested independently by inspecting per-partition storage directories/units on disk, verifying reads hit buffered un-flushed writes immediately, and verifying at least 1 replica persists a `put` synchronously before the write returns.
+**Independent Test**: Inspect partition isolation and buffered reads. Strict durable-ack mode waits for synchronous persistence; default ANY_W designates and dispatches a durable write but may return first, as already clarified in FR-011. Crash tests demonstrate both policies.
 
 **Acceptance Scenarios**:
 

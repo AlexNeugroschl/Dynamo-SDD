@@ -1,0 +1,19 @@
+{
+  "id": "single",
+  "url": "http://localhost:8081",
+  "dataDir": "data/single",
+  "nodes": [
+    {
+      "id": "single",
+      "url": "http://localhost:8081"
+    }
+  ],
+  "partitions": 256,
+  "n": 1,
+  "r": 1,
+  "w": 1,
+  "metricsPort": 9461,
+  "durableMode": "REQUIRE_DURABLE_IN_W",
+  "background": true
+}
+

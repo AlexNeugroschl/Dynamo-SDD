@@ -1,0 +1,39 @@
+{
+  "id": "n3",
+  "url": "http://n3:8083",
+  "dataDir": "/app/data",
+  "partitions": 256,
+  "n": 3,
+  "r": 2,
+  "w": 2,
+  "nodes": [
+    {
+      "id": "n1",
+      "url": "http://n1:8081"
+    },
+    {
+      "id": "n2",
+      "url": "http://n2:8082"
+    },
+    {
+      "id": "n3",
+      "url": "http://n3:8083"
+    },
+    {
+      "id": "n4",
+      "url": "http://n4:8084"
+    }
+  ],
+  "seeds": [
+    "http://n1:8081",
+    "http://n2:8082"
+  ],
+  "metricsPort": 9463,
+  "requestTimeoutMs": 180,
+  "rpcTimeoutMs": 80,
+  "flushIntervalMs": 100,
+  "background": true,
+  "durableMode": "ANY_W",
+  "conflictMode": "SEMANTIC",
+  "grafanaUrl": "http://localhost:3000/d/dynamo/dynamo-cluster"
+}

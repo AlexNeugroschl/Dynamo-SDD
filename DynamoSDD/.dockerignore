@@ -1,0 +1,8 @@
+.git
+.cache
+.runtime
+data
+target/*
+!target/dynamo.jar
+*.log
+.env

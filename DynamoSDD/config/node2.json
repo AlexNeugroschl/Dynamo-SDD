@@ -1,0 +1,36 @@
+{
+  "id": "n2",
+  "url": "http://localhost:8082",
+  "dataDir": "data/n2",
+  "nodes": [
+    {
+      "id": "n1",
+      "url": "http://localhost:8081"
+    },
+    {
+      "id": "n2",
+      "url": "http://localhost:8082"
+    },
+    {
+      "id": "n3",
+      "url": "http://localhost:8083"
+    },
+    {
+      "id": "n4",
+      "url": "http://localhost:8084"
+    }
+  ],
+  "partitions": 256,
+  "n": 3,
+  "r": 2,
+  "w": 2,
+  "metricsPort": 9462,
+  "requestTimeoutMs": 180,
+  "rpcTimeoutMs": 80,
+  "flushIntervalMs": 100,
+  "background": true,
+  "durableMode": "ANY_W",
+  "conflictMode": "SEMANTIC",
+  "grafanaUrl": "http://localhost:3000"
+}
+

@@ -1,0 +1,100 @@
+schema_version: "1.0"
+workflow:
+  id: "dynamo-resume"
+  name: "Resume Dynamo implementation"
+  version: "1.0.0"
+  author: "Dynamo-SDD"
+  integration: "codex"
+  description: "Resume an existing feature through analysis, implementation, convergence, and real verification."
+
+requires:
+  speckit_version: ">=1.5.1"
+  integrations:
+    any: ["codex"]
+
+inputs:
+  feature:
+    type: string
+    required: true
+    prompt: "Existing project-relative feature directory, e.g. specs/001-core-kv-quorum"
+  prepare:
+    type: boolean
+    default: false
+    prompt: "Generate plan/tasks first? Only enable when these artifacts are missing or incomplete."
+  instructions:
+    type: string
+    default: "Complete the existing feature. Resolve routine choices using its specification and constitution. Preserve unrelated changes. Report exact required user action and reason for every blocker."
+
+steps:
+  - id: preflight
+    type: shell
+    strict: true
+    timeout: 30
+    env:
+      DYNAMO_WORKFLOW_FEATURE: "{{ inputs.feature }}"
+    run: >-
+      powershell -NoProfile -ExecutionPolicy Bypass -Command
+      "$ErrorActionPreference='Stop';
+      $root=(Get-Location).Path;
+      if ([string]::IsNullOrWhiteSpace($env:SPECIFY_FEATURE_DIRECTORY)) { throw 'Set SPECIFY_FEATURE_DIRECTORY to the feature input before starting or resuming this workflow.' };
+      $expected=[IO.Path]::GetFullPath((Join-Path $root $env:DYNAMO_WORKFLOW_FEATURE));
+      $actual=[IO.Path]::GetFullPath((Join-Path $root $env:SPECIFY_FEATURE_DIRECTORY));
+      $specs=[IO.Path]::GetFullPath((Join-Path $root 'specs'))+[IO.Path]::DirectorySeparatorChar;
+      if (-not $expected.StartsWith($specs,[StringComparison]::OrdinalIgnoreCase) -or $actual -ne $expected) { throw 'The feature must be inside this project specs directory and match SPECIFY_FEATURE_DIRECTORY.' };
+      if (-not (Test-Path -LiteralPath (Join-Path $expected 'spec.md') -PathType Leaf)) { throw 'Existing spec.md is missing; create the feature with speckit-specify first.' };
+      & codex login status;
+      if ($LASTEXITCODE -ne 0) { throw 'Codex CLI is not ready. Run codex login status in a normal terminal, resolve its home/config/auth error, then resume this run.' }"
+
+  - id: prepare-artifacts
+    type: if
+    condition: "{{ inputs.prepare }}"
+    then:
+      - id: plan
+        command: speckit.plan
+        input:
+          args: "Existing feature {{ inputs.feature }}. Do not create a new spec. {{ inputs.instructions }}"
+      - id: tasks
+        command: speckit.tasks
+        input:
+          args: "Existing feature {{ inputs.feature }}. Generate traceable tasks from the completed plan. {{ inputs.instructions }}"
+
+  - id: analyze
+    command: speckit.analyze
+    input:
+      args: "Analyze existing feature {{ inputs.feature }} against its constitution, spec, plan and tasks. Report any unresolved CRITICAL findings explicitly. {{ inputs.instructions }}"
+
+  - id: implementation-cycle
+    type: do-while
+    max_iterations: 3
+    condition: "{{ steps.remaining.output.data.pending > 0 }}"
+    steps:
+      - id: implement
+        command: speckit.implement
+        input:
+          args: >-
+            Existing feature {{ inputs.feature }}. Read the preceding analysis and resolve blockers before implementation.
+            Respect constitution and checklist gates; do not claim an unreviewed gate passed.
+            Execute pending tasks and meaningful tests, and mark only verified completed tasks.
+            {{ inputs.instructions }}
+      - id: converge
+        command: speckit.converge
+        input:
+          args: "Existing feature {{ inputs.feature }}. Assess current implementation after implement; append only real missing work as required by the skill. {{ inputs.instructions }}"
+      - id: remaining
+        type: shell
+        strict: true
+        output_format: json
+        timeout: 30
+        run: >-
+          powershell -NoProfile -ExecutionPolicy Bypass -Command
+          "$ErrorActionPreference='Stop';
+          $tasks=Join-Path $env:SPECIFY_FEATURE_DIRECTORY 'tasks.md';
+          if (-not (Test-Path -LiteralPath $tasks)) { throw 'tasks.md is missing' };
+          $pending=@(Get-Content -LiteralPath $tasks | Where-Object { $_ -match '^- \[ \] T[0-9]+' }).Count;
+          @{pending=$pending} | ConvertTo-Json -Compress"
+
+  - id: verify
+    type: shell
+    strict: true
+    timeout: 1800
+    run: "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/verify.ps1 -RequireComplete"

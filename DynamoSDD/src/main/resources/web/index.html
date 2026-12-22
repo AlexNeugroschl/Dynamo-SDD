@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <title>Dynamo · Cluster Console</title>
+  <link rel="stylesheet" href="/style.css"><script src="/app.js" defer></script>
+</head>
+<body>
+  <header><a class="brand" href="/" aria-label="Dynamo home"><span class="mark">D</span>Dynamo <span class="muted">/ console</span></a><span id="connection" class="pill">Connecting…</span></header>
+  <main>
+    <div class="intro"><span class="eyebrow">DISTRIBUTED KEY–VALUE STORE</span><h1>A window into your cluster.</h1><p>Read and write objects, reconcile concurrent versions, and inspect the ring.</p></div>
+    <nav aria-label="Console sections"><a href="#objects">Objects</a><a href="#cluster">Cluster</a><a href="#observability">Observability <span aria-hidden="true">↗</span></a></nav>
+    <div id="notice" role="status" aria-live="polite" hidden></div>
+    <section id="objects" class="panel">
+      <div class="section-title"><div><span class="eyebrow">01 / DATA</span><h2>Object workspace</h2></div><span id="version-count" class="pill">No key loaded</span></div>
+      <form id="object-form">
+        <label for="key">Key</label><div class="key-row"><input id="key" placeholder="e.g. cart-123" autocomplete="off" required maxlength="65536"><button id="read" type="button">Read object <span aria-hidden="true">→</span></button></div>
+        <div class="value-label"><label for="value">Value / merged value</label><label class="encoding">Encoding <select id="encoding"><option value="text">UTF-8 text</option><option value="base64">Base64 bytes</option></select></label></div>
+        <textarea id="value" rows="6" placeholder="Enter a value, including an empty value. To resolve a conflict, read the key, merge its versions here, and write."></textarea>
+        <div class="form-footer"><span id="context-status" class="muted">New causal root. Read first to update an existing value.</span><button id="write" class="primary" type="submit">Write object</button></div>
+      </form>
+      <details class="context"><summary>Causal context <span class="muted">returned by the last read or write</span></summary><pre id="context-value">No context for this key.</pre><button id="reset-context" type="button" class="subtle">Clear context for a new causal root</button></details>
+      <div class="versions-header"><h3>Stored versions</h3><span class="muted">Concurrent siblings remain visible until you merge them.</span></div><div id="versions"><p class="empty">Read a key to see its versions and causal history.</p></div>
+    </section>
+    <section id="cluster" class="panel">
+      <div class="section-title"><div><span class="eyebrow">02 / TOPOLOGY</span><h2>Cluster & membership</h2></div><button id="refresh-cluster" class="subtle" type="button">Refresh</button></div>
+      <div id="cluster-summary" class="muted">Loading membership…</div><div class="table-wrap"><table><thead><tr><th>Node</th><th>HTTP origin</th><th>Primary partitions</th><th>Local reachability</th><th>Action</th></tr></thead><tbody id="members"></tbody></table></div>
+      <form id="join-form" class="join-form"><div><label for="join-id">New node ID</label><input id="join-id" placeholder="node-5" required></div><div><label for="join-url">Running node’s HTTP origin</label><input id="join-url" type="url" placeholder="http://localhost:8085" required></div><button type="submit">Join node</button></form>
+      <p class="hint">Start the new node with an existing seed before joining. Removing a node changes membership; it does not stop its process. Reachability is this node’s local view.</p>
+      <details><summary>Membership history</summary><pre id="history">[]</pre></details>
+    </section>
+    <section id="observability" class="panel observability"><div><span class="eyebrow">03 / HEALTH</span><h2>Watch the tails.</h2><p>Inspect p99.9 latency alongside averages, quorum timeouts, load distribution, and recovery activity.</p></div><a id="grafana-link" class="button primary" target="_blank" rel="noopener noreferrer" hidden>Open Grafana <span aria-hidden="true">↗</span></a></section>
+    <footer>Strategy 3 ring · Sloppy quorums · Vector clocks <span>Built with GitHub Spec Kit</span></footer>
+  </main>
+</body>
+</html>

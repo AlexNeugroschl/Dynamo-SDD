@@ -1,0 +1,42 @@
+groups:
+  - name: dynamo-sli
+    interval: 1s
+    rules:
+      - record: dynamo:request:p999_seconds
+        expr: histogram_quantile(0.999, sum by (le, node, operation) (rate(dynamo_request_duration_seconds_bucket[1m])))
+      - record: dynamo:request:mean_seconds
+        expr: sum by (node, operation) (rate(dynamo_request_duration_seconds_sum[1m])) / sum by (node, operation) (rate(dynamo_request_duration_seconds_count[1m]))
+      - record: dynamo:storage:p999_seconds
+        expr: histogram_quantile(0.999, sum by (le, node, operation) (rate(dynamo_storage_duration_seconds_bucket[1m])))
+      - record: dynamo:buffer:p999_seconds
+        expr: histogram_quantile(0.999, sum by (le, node, operation) (rate(dynamo_buffer_duration_seconds_bucket[1m])))
+      - record: dynamo:quorum:p999_seconds
+        expr: histogram_quantile(0.999, sum by (le, node, operation) (rate(dynamo_quorum_duration_seconds_bucket[1m])))
+      - record: dynamo:routing:p999_seconds
+        expr: histogram_quantile(0.999, sum by (le, node, operation) (rate(dynamo_routing_duration_seconds_bucket[1m])))
+      - record: dynamo:coordination:p999_seconds
+        expr: histogram_quantile(0.999, sum by (le, node, operation) (rate(dynamo_coordination_duration_seconds_bucket[1m])))
+      - record: dynamo:ring:p999_seconds
+        expr: histogram_quantile(0.999, sum by (le, node, operation) (rate(dynamo_ring_duration_seconds_bucket[1m])))
+      - record: dynamo:reconciliation:p999_seconds
+        expr: histogram_quantile(0.999, sum by (le, node, operation) (rate(dynamo_reconciliation_duration_seconds_bucket[1m])))
+      - record: dynamo:request:rate
+        expr: sum by (node) (rate(dynamo_requests_total[1m]))
+      - record: dynamo:request:completion_ratio
+        expr: sum by (node) (rate(dynamo_requests_succeeded_total[1m])) / sum by (node) (rate(dynamo_requests_total[1m]))
+      - record: dynamo:quorum:timeout_rate
+        expr: sum by (node) (rate(dynamo_quorum_timeouts_total[1m]))
+      - record: dynamo:load:relative_deviation
+        expr: abs(dynamo:request:rate - scalar(avg(dynamo:request:rate))) / scalar(avg(dynamo:request:rate))
+      - record: dynamo:load:outside_15pct_ratio
+        expr: avg(dynamo:load:relative_deviation > bool 0.15) and on() (sum(dynamo:request:rate) > 0)
+      - alert: DynamoNodeUnavailable
+        expr: up{job="dynamo"} == 0
+        for: 3s
+        labels: {severity: warning}
+        annotations: {summary: "A Dynamo node is not exposing metrics"}
+      - alert: DynamoRequestTailBudgetExceeded
+        expr: dynamo:request:p999_seconds > 0.3
+        for: 15s
+        labels: {severity: warning}
+        annotations: {summary: "Observed Dynamo node request p99.9 exceeds 300ms"}
