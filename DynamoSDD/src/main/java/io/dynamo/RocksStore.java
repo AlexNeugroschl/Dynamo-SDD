@@ -10,6 +10,7 @@ import org.rocksdb.Options;
 import org.rocksdb.RocksDB;
 import org.rocksdb.RocksDBException;
 import org.rocksdb.RocksIterator;
+import org.rocksdb.WriteBatch;
 import org.rocksdb.WriteOptions;
 
 import java.io.IOException;
@@ -26,6 +27,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 
 /** Real RocksDB storage, isolated column families and an explicit application buffer. */
@@ -44,8 +46,17 @@ public final class RocksStore implements Store {
     private final WriteOptions sync = new WriteOptions().setSync(true).setDisableWAL(false);
     private final WriteOptions async = new WriteOptions().setSync(false).setDisableWAL(false);
     private final ConcurrentHashMap<String, ColumnFamilyHandle> families = new ConcurrentHashMap<>();
+    private static final byte[] FLUSH_MARKER = bytes("internal:flush-marker");
     private final ConcurrentHashMap<BufferKey, Buffered> buffer = new ConcurrentHashMap<>();
+    /*
+     * Two lock levels per key stripe (always acquired disk -> memory, disk stripes in ascending order):
+     * - stripes guard the in-memory buffer view and are never held across an fsync, so buffered
+     *   writes and reads only ever wait for memory work;
+     * - diskStripes order RocksDB writes per key so a stale flush snapshot can never land in the
+     *   WAL after a newer durable write of the same key.
+     */
     private final Object[] stripes = new Object[128];
+    private final ReentrantLock[] diskStripes = new ReentrantLock[128];
     private final Object familyLock = new Object();
     private final Object counterLock = new Object();
     private final ReentrantReadWriteLock lifecycle = new ReentrantReadWriteLock();
@@ -62,7 +73,7 @@ public final class RocksStore implements Store {
         if (partitions < 1) throw new IllegalArgumentException("partitions must be positive");
         this.partitions = partitions;
         this.metrics = Objects.requireNonNull(metrics);
-        for (int i = 0; i < stripes.length; i++) stripes[i] = new Object();
+        for (int i = 0; i < stripes.length; i++) { stripes[i] = new Object(); diskStripes[i] = new ReentrantLock(); }
         RocksDB.loadLibrary();
         Files.createDirectories(directory);
         cache = new LRUCache(8 * 1024 * 1024);
@@ -81,9 +92,13 @@ public final class RocksStore implements Store {
             } else {
                 names = new ArrayList<>(List.of(RocksDB.DEFAULT_COLUMN_FAMILY));
             }
-            for (String required : List.of(HINTS, METADATA)) {
-                if (names.stream().noneMatch(name -> Arrays.equals(name, bytes(required)))) names.add(bytes(required));
-            }
+            // Create every partition family at open, in one batch: lazy creation rewrites the
+            // OPTIONS file under the DB mutex per family (~60-100ms each), stalling all writers.
+            List<String> required = new ArrayList<>(List.of(HINTS, METADATA));
+            for (int partition = 0; partition < partitions; partition++) required.add("partition-" + partition);
+            var present = new java.util.HashSet<String>();
+            names.forEach(name -> present.add(text(name)));
+            for (String name : required) if (present.add(name)) names.add(bytes(name));
             List<ColumnFamilyDescriptor> descriptors = names.stream()
                     .map(name -> new ColumnFamilyDescriptor(name, familyOptions)).toList();
             List<ColumnFamilyHandle> handles = new ArrayList<>();
@@ -125,9 +140,11 @@ public final class RocksStore implements Store {
         if (key == null || key.isBlank()) throw new IllegalArgumentException("key must not be blank");
     }
 
-    private Object stripe(int partition, String key) {
-        return stripes[(31 * partition + key.hashCode()) & (stripes.length - 1)];
+    private int stripeIndex(int partition, String key) {
+        return (31 * partition + key.hashCode()) & (stripes.length - 1);
     }
+
+    private Object stripe(int partition, String key) { return stripes[stripeIndex(partition, key)]; }
 
     private ColumnFamilyHandle primary(int partition, boolean create) throws IOException {
         String name = "partition-" + partition;
@@ -223,40 +240,75 @@ public final class RocksStore implements Store {
     }
 
     @Override public void write(int partition, String key, List<VersionedValue> versions, boolean durable) throws IOException {
-        writeEntry(new BufferKey(null, partition, key), versions, durable);
+        writeEntry(new BufferKey(null, partition, key), versions, durable, false);
+    }
+
+    @Override public void writeBackground(int partition, String key, List<VersionedValue> versions, boolean durable) throws IOException {
+        writeEntry(new BufferKey(null, partition, key), versions, durable, true);
     }
 
     @Override public void writeHint(String target, int partition, String key, List<VersionedValue> versions, boolean durable) throws IOException {
         if (target == null || target.isBlank()) throw new IllegalArgumentException("hint target must not be blank");
-        writeEntry(new BufferKey(target, partition, key), versions, durable);
+        writeEntry(new BufferKey(target, partition, key), versions, durable, false);
     }
 
-    private void writeEntry(BufferKey key, List<VersionedValue> versions, boolean durable) throws IOException {
+    private void writeEntry(BufferKey key, List<VersionedValue> versions, boolean durable, boolean background) throws IOException {
         validate(key.partition(), key.key());
         if (versions == null || versions.isEmpty()) throw new IllegalArgumentException("versions must not be empty");
         List<VersionedValue> incoming = List.copyOf(versions);
         long start = System.nanoTime();
         try {
             access(() -> {
-                synchronized (stripe(key.partition(), key.key())) {
-                    Buffered previous = current(key);
-                    List<VersionedValue> combined = new ArrayList<>(incoming);
-                    if (previous != null) combined.addAll(previous.versions());
-                    Buffered merged = new Buffered(List.copyOf(Versioning.reconcile(combined)),
-                            previous == null ? System.currentTimeMillis() : previous.createdAt());
-                    if (durable) {
-                        persist(key, merged, true);
-                        buffer.remove(key);
-                        metrics.increment("writes_durable");
-                    } else {
-                        buffer.put(key, merged);
-                        metrics.increment("writes_buffered");
-                    }
+                int index = stripeIndex(key.partition(), key.key());
+                if (!durable) {
+                    synchronized (stripes[index]) { buffer.put(key, merge(key, incoming)); }
+                    metrics.increment("writes_buffered");
                     metrics.gauge("buffered", buffer.size());
+                    return null;
                 }
+                ReentrantLock disk = diskStripes[index];
+                disk.lock();
+                try {
+                    Buffered previousBuffered;
+                    Buffered merged;
+                    synchronized (stripes[index]) {
+                        previousBuffered = buffer.get(key);
+                        merged = merge(key, incoming);
+                        // Visible to readers at once; the fsync below runs without the memory lock.
+                        buffer.put(key, merged);
+                    }
+                    try {
+                        persist(key, merged, true);
+                    } catch (IOException | RuntimeException e) {
+                        synchronized (stripes[index]) {
+                            // Undo only if no later buffered write superseded this revision.
+                            if (buffer.get(key) == merged) {
+                                if (previousBuffered == null) buffer.remove(key); else buffer.put(key, previousBuffered);
+                            }
+                        }
+                        throw e;
+                    }
+                    // Committed: drop the buffer copy unless a newer buffered revision replaced it.
+                    buffer.remove(key, merged);
+                    metrics.increment("writes_durable");
+                    metrics.gauge("buffered", buffer.size());
+                } finally { disk.unlock(); }
                 return null;
             });
-        } finally { metrics.record(durable ? "storage" : "buffer", durable ? "write" : "buffered_write", System.nanoTime() - start); }
+        } finally {
+            // Background I/O keeps its own operation label so foreground storage SLIs stay foreground-only.
+            String operation = durable ? (background ? "background_write" : "write") : (background ? "background_buffered_write" : "buffered_write");
+            metrics.record(durable ? "storage" : "buffer", operation, System.nanoTime() - start);
+        }
+    }
+
+    /** Caller holds the key's memory stripe. */
+    private Buffered merge(BufferKey key, List<VersionedValue> incoming) throws IOException {
+        Buffered previous = current(key);
+        List<VersionedValue> combined = new ArrayList<>(incoming);
+        if (previous != null) combined.addAll(previous.versions());
+        return new Buffered(List.copyOf(Versioning.reconcile(combined)),
+                previous == null ? System.currentTimeMillis() : previous.createdAt());
     }
 
     private static Hint asHint(BufferKey key, Buffered pending) {
@@ -264,10 +316,17 @@ public final class RocksStore implements Store {
     }
 
     private void persist(BufferKey key, Buffered pending, boolean durable) throws IOException {
-        if (key.target() == null)
-            putRaw(primary(key.partition(), true), bytes(key.key()), Json.bytes(new StoredVersions(pending.versions())), durable);
-        else
-            putRaw(families.get(HINTS), hintKey(key), Json.bytes(asHint(key, pending)), durable);
+        putRaw(familyFor(key), diskKey(key), encode(key, pending), durable);
+    }
+
+    private ColumnFamilyHandle familyFor(BufferKey key) throws IOException {
+        return key.target() == null ? primary(key.partition(), true) : families.get(HINTS);
+    }
+
+    private static byte[] diskKey(BufferKey key) { return key.target() == null ? bytes(key.key()) : hintKey(key); }
+
+    private static byte[] encode(BufferKey key, Buffered pending) throws IOException {
+        return key.target() == null ? Json.bytes(new StoredVersions(pending.versions())) : Json.bytes(asHint(key, pending));
     }
 
     @Override public Map<String, List<VersionedValue>> scan(int partition) throws IOException {
@@ -326,16 +385,22 @@ public final class RocksStore implements Store {
         validate(delivered.partition(), delivered.key());
         access(() -> {
             BufferKey key = new BufferKey(delivered.target(), delivered.partition(), delivered.key());
-            synchronized (stripe(key.partition(), key.key())) {
-                Buffered latest = current(key);
-                if (latest != null && latest.createdAt() == delivered.createdAt()
-                        && sameVersions(latest.versions(), delivered.versions())) {
-                    try { db.delete(families.get(HINTS), sync, hintKey(key)); }
-                    catch (RocksDBException e) { throw new IOException("hint delete failed", e); }
-                    buffer.remove(key);
-                    metrics.gauge("buffered", buffer.size());
+            int index = stripeIndex(key.partition(), key.key());
+            ReentrantLock disk = diskStripes[index];
+            disk.lock();
+            try {
+                Buffered latest;
+                synchronized (stripes[index]) {
+                    latest = current(key);
+                    if (latest == null || latest.createdAt() != delivered.createdAt()
+                            || !sameVersions(latest.versions(), delivered.versions())) return null;
                 }
-            }
+                try { db.delete(families.get(HINTS), sync, hintKey(key)); }
+                catch (RocksDBException e) { throw new IOException("hint delete failed", e); }
+                // A newer revision written meanwhile stays buffered and is redelivered later.
+                buffer.remove(key, latest);
+                metrics.gauge("buffered", buffer.size());
+            } finally { disk.unlock(); }
             return null;
         });
     }
@@ -344,18 +409,41 @@ public final class RocksStore implements Store {
         access(() -> { flushBuffer(); return null; });
     }
 
+    /**
+     * Group commit of the whole buffer: one WAL batch appended while the touched disk stripes are
+     * held (memory locks only per snapshot read), then a single fsync outside every lock. Entries
+     * leave the buffer only after that fsync, and only if not superseded meanwhile.
+     */
     private void flushBuffer() throws IOException {
         long start = System.nanoTime();
-        for (BufferKey key : new ArrayList<>(buffer.keySet())) {
-            synchronized (stripe(key.partition(), key.key())) {
-                Buffered pending = buffer.get(key);
-                if (pending != null) {
-                    // Keep the lock through persistence and remove only the committed revision.
-                    persist(key, pending, true);
-                    buffer.remove(key, pending);
+        var byStripe = new java.util.TreeMap<Integer, List<BufferKey>>();
+        for (BufferKey key : buffer.keySet())
+            byStripe.computeIfAbsent(stripeIndex(key.partition(), key.key()), i -> new ArrayList<>()).add(key);
+        if (byStripe.isEmpty()) return;
+        Map<BufferKey, Buffered> written = new HashMap<>();
+        List<ReentrantLock> held = new ArrayList<>(byStripe.size());
+        try {
+            for (int index : byStripe.keySet()) { diskStripes[index].lock(); held.add(diskStripes[index]); }
+            try (WriteBatch batch = new WriteBatch()) {
+                for (var group : byStripe.entrySet()) {
+                    synchronized (stripes[group.getKey()]) {
+                        for (BufferKey key : group.getValue()) {
+                            Buffered pending = buffer.get(key);
+                            if (pending == null) continue;
+                            batch.put(familyFor(key), diskKey(key), encode(key, pending));
+                            written.put(key, pending);
+                        }
+                    }
                 }
-            }
+                if (!written.isEmpty()) db.write(async, batch);
+            } catch (RocksDBException e) { throw new IOException("buffer flush failed", e); }
+        } finally {
+            for (int i = held.size() - 1; i >= 0; i--) held.get(i).unlock();
         }
+        if (written.isEmpty()) return;
+        // A synchronous write fsyncs the WAL through every earlier batch, including the one above.
+        putRaw(families.get(METADATA), FLUSH_MARKER, ByteBuffer.allocate(Long.BYTES).putLong(System.currentTimeMillis()).array(), true);
+        written.forEach(buffer::remove);
         metrics.gauge("buffered", buffer.size());
         metrics.record("storage", "background_write", System.nanoTime() - start);
     }

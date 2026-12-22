@@ -46,13 +46,19 @@ public final class PeerClient implements AutoCloseable {
     }
     private static String origin(NodeAddress node) { return node.url().replaceAll("/$", ""); }
     private CompletableFuture<JsonNode> send(NodeAddress node, HttpRequest request) {
+        long started = System.nanoTime();
+        String operation = request.uri().getPath().replaceFirst("^/(internal|admin)/", "");
         return client.sendAsync(request, HttpResponse.BodyHandlers.ofByteArray()).thenApply(response -> {
             if (response.statusCode() < 200 || response.statusCode() >= 300)
                 throw new CompletionException(new IOException("peer " + node.id() + " returned " + response.statusCode()));
             if (response.body().length > 8 * 1024 * 1024) throw new CompletionException(new IOException("peer response too large"));
             try { return Json.tree(response.body()); } catch (IOException e) { throw new CompletionException(e); }
         }).whenComplete((result, error) -> {
-            if (error != null) { failedUntil.put(node.id(), System.nanoTime() + Duration.ofMillis(150).toNanos()); metrics.increment("rpc_failures"); }
+            if (error != null) {
+                // Time from issuing the attempt until the caller learns it failed and may substitute.
+                metrics.record("failure_detection", operation.isBlank() ? "rpc" : operation, System.nanoTime() - started);
+                failedUntil.put(node.id(), System.nanoTime() + Duration.ofMillis(150).toNanos()); metrics.increment("rpc_failures");
+            }
             else failedUntil.remove(node.id());
         });
     }

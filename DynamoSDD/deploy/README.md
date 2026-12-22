@@ -29,7 +29,7 @@ docker compose -f deploy/compose.yaml run --rm --no-deps --entrypoint promtool p
 docker compose -f deploy/compose.yaml run --rm --no-deps --entrypoint promtool prometheus check rules /etc/prometheus/rules.yml
 ```
 
-The one-second settings support the visibility target; they do not prove that an actual deployment meets it. Measure elapsed time from a distinctive counter increment to its appearance in Prometheus and Grafana before reporting the `<3s` visibility SLO as passed. When Docker is unavailable, native SDK/export tests can pass while live dashboard/visibility validation remains pending.
+The one-second settings support the visibility target; they do not prove that an actual deployment meets it. With the stack running, `powershell -File scripts/visibility.ps1` measures the elapsed time from a real request to the increased counter in Prometheus and in Grafana's data-source query API (target `<3s`), writing `target/visibility.json`; latest results are in `specs/validation.md`. When Docker is unavailable, native SDK/export tests can pass while live dashboard/visibility validation remains pending.
 
 ## Sources and pinned versions
 

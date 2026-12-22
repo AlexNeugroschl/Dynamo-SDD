@@ -198,6 +198,23 @@ class RocksStoreTest {
         }
     }
 
+    @Test void backgroundWritesUseASeparateStorageOperation() throws Exception {
+        try (Metrics metrics = new Metrics("background-metrics", -1);
+             Store store = new RocksStore(temp, 16, metrics)) {
+            store.writeBackground(0, "repaired", List.of(version("a", 1, "repair")), true);
+            store.writeBackground(0, "repaired", List.of(version("b", 1, "repair")), true);
+            store.write(1, "client", List.of(version("a", 1, "client")), true);
+            assertEquals(2, store.read(0, "repaired").size(), "background writes keep normal merge semantics");
+            var storage = metrics.collect().stream().filter(metric -> metric.getName().equals("dynamo_storage_duration"))
+                    .findFirst().orElseThrow().getHistogramData().getPoints();
+            java.util.function.Function<String, Long> count = operation -> storage.stream()
+                    .filter(point -> operation.equals(point.getAttributes().get(io.opentelemetry.api.common.AttributeKey.stringKey("operation"))))
+                    .mapToLong(point -> point.getCount()).sum();
+            assertEquals(2L, count.apply("background_write"));
+            assertEquals(1L, count.apply("write"), "foreground storage SLI must exclude maintenance writes");
+        }
+    }
+
     @Test void storageEmitsCanonicalCountersGaugesAndRealOperationHistograms() throws Exception {
         try (Metrics metrics = new Metrics("storage-metrics", -1);
              Store store = new RocksStore(temp, 16, metrics)) {

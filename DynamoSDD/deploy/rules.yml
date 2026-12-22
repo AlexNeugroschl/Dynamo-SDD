@@ -20,6 +20,8 @@ groups:
         expr: histogram_quantile(0.999, sum by (le, node, operation) (rate(dynamo_ring_duration_seconds_bucket[1m])))
       - record: dynamo:reconciliation:p999_seconds
         expr: histogram_quantile(0.999, sum by (le, node, operation) (rate(dynamo_reconciliation_duration_seconds_bucket[1m])))
+      - record: dynamo:failure_detection:p999_seconds
+        expr: histogram_quantile(0.999, sum by (le, node, operation) (rate(dynamo_failure_detection_duration_seconds_bucket[1m])))
       - record: dynamo:request:rate
         expr: sum by (node) (rate(dynamo_requests_total[1m]))
       - record: dynamo:request:completion_ratio

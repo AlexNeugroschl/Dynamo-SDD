@@ -12,6 +12,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 /** Bounded maintenance slices; foreground storage p99 controls admission. */
 public final class BackgroundService {
     private record Offer(int partition,String source) { }
+    private static final long HINT_SLICE_NANOS=Duration.ofMillis(60).toNanos();
     private final NodeConfig config;
     private final Store store;
     private final ClusterService cluster;
@@ -39,7 +40,7 @@ public final class BackgroundService {
         }
         return true;
     }
-    /** One hint plus one partition/peer comparison per tick; errors never terminate scheduling. */
+    /** A bounded hint-delivery slice plus one partition/peer comparison per tick; errors never terminate scheduling. */
     public void tick() {
         if(!ticking.compareAndSet(false,true)) return;
         long started=System.nanoTime();
@@ -53,21 +54,25 @@ public final class BackgroundService {
         long deadline=System.nanoTime()+Duration.ofMillis(Math.min(config.requestTimeoutMs(),500)).toNanos();
         try {
             var hints=store.hints(); metrics.gauge("hints",hints.size());
+            // Bounded time slice (not a fixed count) so a recovered node drains a backlog in seconds,
+            // re-checking foreground admission before every delivery.
+            long sliceEnd=Math.min(deadline,System.nanoTime()+HINT_SLICE_NANOS);
+            int remaining=hints.size();
             for(var hint:hints) {
+                if(System.nanoTime()>=sliceEnd || !admitted()) break;
                 var target=cluster.active().stream().filter(n -> n.id().equals(hint.target())).findFirst().orElse(null);
                 // Explicit removal changes the intended placement; salvage retained hints into a current owner.
                 if(target==null && !cluster.active().isEmpty()) target=cluster.ring().owners(hint.partition(),config.n()).getFirst();
                 if(target==null || (!target.id().equals(config.id()) && !peers.isAvailable(target))) continue;
                 try {
-                    if(target.id().equals(config.id())) store.write(hint.partition(),hint.key(),hint.versions(),true);
+                    if(target.id().equals(config.id())) store.writeBackground(hint.partition(),hint.key(),hint.versions(),true);
                     else await(peers.post(target,"/internal/write",Map.of("key",hint.key(),"versions",hint.versions(),
                                 "durable",true,"background",true),deadline),deadline);
                     store.deleteHint(hint);
-                    metrics.gauge("hints",store.hints().size());
+                    metrics.gauge("hints",--remaining);
                     metrics.increment("hint_delivered");
                     metrics.gauge("hint_delivery_lag_seconds",Math.max(0,System.currentTimeMillis()-hint.createdAt())/1000.);
-                } catch(Exception e) { metrics.increment("hint_delivery_errors"); }
-                break;
+                } catch(Exception e) { metrics.increment("hint_delivery_errors"); break; }
             }
             if(System.nanoTime()>=deadline || !admitted() || cluster.active().isEmpty()) return;
             int partition=cursor;
@@ -109,7 +114,7 @@ public final class BackgroundService {
                 var local=ours.getOrDefault(key,List.of()); var other=theirs.getOrDefault(key,List.of());
                 var union=new ArrayList<>(local); union.addAll(other);
                 var merged=Versioning.reconcile(union);
-                if(!local.equals(merged)) store.write(partition,key,merged,true);
+                if(!local.equals(merged)) store.writeBackground(partition,key,merged,true);
                 if(!other.equals(merged)) toRemote.put(key,merged);
                 if(!local.equals(other)) { metrics.increment("repair_keys"); divergentKeys++; }
             }
@@ -178,7 +183,7 @@ public final class BackgroundService {
         if(offer==null || offer.partition!=partition) throw new IllegalArgumentException("Partition transfer requires confirmed offer");
         var entries=parseEntries(request.path("entries"),partition);
         if(entries.size()>64) throw new IllegalArgumentException("Partition transfer batch exceeds 64 keys");
-        for(var entry:entries.entrySet()) store.write(partition,entry.getKey(),entry.getValue(),true);
+        for(var entry:entries.entrySet()) store.writeBackground(partition,entry.getKey(),entry.getValue(),true);
         metrics.add("partition_imported_keys",entries.size());
         return Map.of("accepted",true,"token",token,"count",entries.size());
     }

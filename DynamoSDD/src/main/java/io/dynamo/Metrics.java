@@ -27,9 +27,9 @@ import java.util.function.LongSupplier;
 /** Instance-local OpenTelemetry SDK plus a bounded foreground-only admission window. */
 public final class Metrics implements AutoCloseable {
     public static final List<Double> LATENCY_BUCKETS = List.of(.0001, .0005, .001,
-            .0025, .005, .01, .015, .02, .03, .05, .075, .1, .15, .2, .25, .3, .5, 1., 3.);
+            .0025, .005, .01, .015, .02, .03, .04, .05, .075, .09, .1, .15, .2, .25, .3, .5, 1., 3.);
     private static final Set<String> STAGES = Set.of("request", "storage", "buffer",
-            "routing", "coordination", "quorum", "ring", "reconciliation", "ui");
+            "routing", "coordination", "quorum", "ring", "reconciliation", "ui", "failure_detection");
     private static final long WINDOW_NANOS = Duration.ofSeconds(60).toNanos();
     // Keeping the most recent observations bounds memory even during extreme request floods.
     private static final int WINDOW_CAPACITY = 65_536;

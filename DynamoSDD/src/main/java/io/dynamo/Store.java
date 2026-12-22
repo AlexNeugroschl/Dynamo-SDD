@@ -12,6 +12,10 @@ public interface Store extends AutoCloseable {
 
     List<VersionedValue> read(int partition, String key) throws IOException;
     void write(int partition, String key, List<VersionedValue> versions, boolean durable) throws IOException;
+    /** Maintenance write (hint delivery, anti-entropy repair, transfer import): same semantics, separate SLI. */
+    default void writeBackground(int partition, String key, List<VersionedValue> versions, boolean durable) throws IOException {
+        write(partition, key, versions, durable);
+    }
     void writeHint(String target, int partition, String key, List<VersionedValue> versions, boolean durable) throws IOException;
     Map<String, List<VersionedValue>> scan(int partition) throws IOException;
     List<Hint> hints() throws IOException;

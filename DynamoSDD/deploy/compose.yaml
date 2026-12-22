@@ -11,27 +11,27 @@ services:
     restart: unless-stopped
   n2:
     image: dynamo-sdd:local
-    build:
-      context: ..
-      dockerfile: deploy/Dockerfile
+    # Built once by n1; parallel builds of one tag collide.
+    pull_policy: never
+    depends_on: [n1]
     command: ["--config", "/app/config/n2.json"]
     ports: ["8082:8082", "9462:9462"]
     volumes: ["n2-data:/app/data"]
     restart: unless-stopped
   n3:
     image: dynamo-sdd:local
-    build:
-      context: ..
-      dockerfile: deploy/Dockerfile
+    # Built once by n1; parallel builds of one tag collide.
+    pull_policy: never
+    depends_on: [n1]
     command: ["--config", "/app/config/n3.json"]
     ports: ["8083:8083", "9463:9463"]
     volumes: ["n3-data:/app/data"]
     restart: unless-stopped
   n4:
     image: dynamo-sdd:local
-    build:
-      context: ..
-      dockerfile: deploy/Dockerfile
+    # Built once by n1; parallel builds of one tag collide.
+    pull_policy: never
+    depends_on: [n1]
     command: ["--config", "/app/config/n4.json"]
     ports: ["8084:8084", "9464:9464"]
     volumes: ["n4-data:/app/data"]

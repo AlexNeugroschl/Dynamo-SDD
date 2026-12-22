@@ -48,6 +48,8 @@ public final class DynamoNode implements AutoCloseable {
     private final ThreadPoolExecutor storageWorkers;
     private final ThreadPoolExecutor maintenance;
     private final ScheduledExecutorService scheduler;
+    // Flush fsyncs must never delay quorum deadline or read-repair timers on the shared scheduler.
+    private final ScheduledExecutorService flusher;
     private final HttpClient forwardingClient;
     private final AtomicBoolean closed = new AtomicBoolean();
     private final AtomicBoolean maintenanceActive = new AtomicBoolean();
@@ -64,6 +66,7 @@ public final class DynamoNode implements AutoCloseable {
         ingress = pool("ingress", 4, 128); coordination = pool("coordination", 8, 128);
         storageWorkers = pool("storage", 4, 256); maintenance = pool("maintenance", 2, 32);
         scheduler = Executors.newScheduledThreadPool(2, Thread.ofPlatform().daemon().name(config.id() + "-timer-", 0).factory());
+        flusher = Executors.newSingleThreadScheduledExecutor(Thread.ofPlatform().daemon().name(config.id() + "-flush").factory());
         peers = new PeerClient(config, metrics);
         cluster = new ClusterService(config, store, peers, metrics);
         background = new BackgroundService(config, store, cluster, peers, metrics);
@@ -90,7 +93,7 @@ public final class DynamoNode implements AutoCloseable {
         URI address = URI.create(config.url());
         server.bind(new InetSocketAddress(address.getHost(), address.getPort() < 0 ? 80 : address.getPort()), 128);
         started = true; server.start();
-        scheduler.scheduleWithFixedDelay(() -> {
+        flusher.scheduleWithFixedDelay(() -> {
             if (closed.get()) return;
             try { store.flush(); metrics.gauge("buffered", store.bufferedCount()); }
             catch (Exception e) { metrics.increment("background_errors"); }
@@ -187,7 +190,9 @@ public final class DynamoNode implements AutoCloseable {
                 long storageStart = System.nanoTime();
                 try {
                     boolean durable = in.body().path("durable").asBoolean(false);
-                    if (hint == null) store.write(partition, key, versions, durable);
+                    boolean maintenance = in.body().path("background").asBoolean(false);
+                    if (hint == null && maintenance) store.writeBackground(partition, key, versions, durable);
+                    else if (hint == null) store.write(partition, key, versions, durable);
                     else store.writeHint(hint, partition, key, versions, durable);
                     output = Map.of("accepted", true);
                 } finally { if (!in.body().path("background").asBoolean(false)) metrics.foregroundStorage(System.nanoTime() - storageStart); }
@@ -298,7 +303,9 @@ public final class DynamoNode implements AutoCloseable {
     }
     @Override public void close() {
         if (!closed.compareAndSet(false, true)) return;
-        scheduler.shutdownNow(); if (server != null) server.stop(0);
+        scheduler.shutdownNow(); flusher.shutdown(); if (server != null) server.stop(0);
+        try { if (!flusher.awaitTermination(3, TimeUnit.SECONDS)) flusher.shutdownNow(); }
+        catch (InterruptedException e) { Thread.currentThread().interrupt(); flusher.shutdownNow(); }
         for (var executor : List.of(maintenance, coordination, storageWorkers, ingress)) executor.shutdown();
         for (var executor : List.of(maintenance, coordination, storageWorkers, ingress)) {
             try { if (!executor.awaitTermination(3, TimeUnit.SECONDS)) executor.shutdownNow(); }
@@ -306,6 +313,18 @@ public final class DynamoNode implements AutoCloseable {
         }
         peers.close(); forwardingClient.close();
         try { store.close(); } catch (IOException e) { System.err.println("storage close failed: " + e.getMessage()); }
+        metrics.close(); terminated.countDown();
+    }
+    /**
+     * Abrupt stop for crash validation: no graceful drain, and the RAM write buffer is discarded
+     * exactly as a process kill would lose it (operations already inside RocksDB complete first).
+     */
+    public void crash() {
+        if (!closed.compareAndSet(false, true)) return;
+        scheduler.shutdownNow(); flusher.shutdownNow(); if (server != null) server.stop(0);
+        for (var executor : List.of(maintenance, coordination, storageWorkers, ingress)) executor.shutdownNow();
+        peers.close(); forwardingClient.close();
+        try { store.crash(); } catch (IOException e) { System.err.println("storage crash close failed: " + e.getMessage()); }
         metrics.close(); terminated.countDown();
     }
     public void awaitTermination() throws InterruptedException { terminated.await(); }

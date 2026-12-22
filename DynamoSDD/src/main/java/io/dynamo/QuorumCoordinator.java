@@ -100,7 +100,8 @@ public final class QuorumCoordinator {
         if (slot.node().id().equals(config.id())) return CompletableFuture.supplyAsync(() -> {
             long start = System.nanoTime();
             try {
-                if (slot.hintTarget() == null) store.write(partition, key, versions, durable);
+                if (slot.hintTarget() == null && background) store.writeBackground(partition, key, versions, durable);
+                else if (slot.hintTarget() == null) store.write(partition, key, versions, durable);
                 else store.writeHint(slot.hintTarget(), partition, key, versions, durable);
                 return versions;
             } catch (IOException e) { throw new CompletionException(e); }

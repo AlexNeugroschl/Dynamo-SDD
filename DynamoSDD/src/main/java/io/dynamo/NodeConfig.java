@@ -33,7 +33,7 @@ public record NodeConfig(String id, String url, Path dataDir, List<NodeAddress> 
         }
         if (nodes.isEmpty() && seeds.isEmpty()) throw new IllegalArgumentException("nodes or seeds are required");
         for (var seed : seeds) validateUrl(seed);
-        validateUrl(grafanaUrl);
+        validateLink(grafanaUrl);
         if (r + w <= n) System.err.println("WARNING: weak quorum r+w<=n; stale reads are possible");
     }
     static void validateUrl(String value) {
@@ -44,6 +44,14 @@ public record NodeConfig(String id, String url, Path dataDir, List<NodeAddress> 
                     || (uri.getPath() != null && !uri.getPath().isEmpty() && !"/".equals(uri.getPath())))
                 throw new IllegalArgumentException();
         } catch (RuntimeException e) { throw new IllegalArgumentException("expected absolute HTTP origin: " + value); }
+    }
+    /** Grafana is only linked from the console, so a dashboard path is allowed; credentials, query and fragment are not. */
+    static void validateLink(String value) {
+        try {
+            URI uri = URI.create(value);
+            if (!List.of("http", "https").contains(uri.getScheme()) || uri.getHost() == null || uri.getUserInfo() != null
+                    || uri.getQuery() != null || uri.getFragment() != null) throw new IllegalArgumentException();
+        } catch (RuntimeException e) { throw new IllegalArgumentException("expected absolute HTTP(S) link without credentials: " + value); }
     }
     public NodeAddress self() { return new NodeAddress(id, url); }
     public boolean strictDurability() { return durableMode.equals("REQUIRE_DURABLE_IN_W"); }

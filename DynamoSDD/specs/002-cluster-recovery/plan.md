@@ -27,7 +27,7 @@ Fixed-depth binary Merkle key buckets hash sorted complete versions including cl
 
 Receiver confirms source/target/partition/revision token before durable bounded merge batches. Donor retains old copies even after ack to protect eventual view changes. Newly responsible nodes can repair from retained copies. Reject last-node removal.
 
-Foreground-only 60s storage p99 gates bounded work slices; admission queues retries without blocking clients. Errors are counted without terminating scheduler. Full-history bandwidth measured.
+Foreground-only 60s storage p99 gates bounded work slices; admission queues retries without blocking clients. Hint delivery runs in a bounded 60 ms time slice per 200 ms tick, re-checking admission before every hint (one hint per tick took over a minute to drain a 1,000-hint backlog; the slice drains it in about 3 s with foreground p99.9 near 7 ms). Maintenance writes carry a separate background_write storage label. Errors are counted without terminating scheduler. Full-history bandwidth measured.
 
 ## Devil's Advocate and Complexity
 
